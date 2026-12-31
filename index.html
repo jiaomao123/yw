@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="然仔语文">
-<title>然仔 · 二年级语文大冒险 v15终极典藏版（50幅水彩插画+125张UR/SSR精绘战卡）（2024新课标统编版·精绘战卡）（听写·阅读80篇·看图说话50篇·好词好句·国风战卡330张）</title>
+<title>然仔 · 二年级语文大冒险 v16终极典藏版（50幅水彩插画+125张UR/SSR精绘战卡）（2024新课标统编版·精绘战卡）（听写·阅读80篇·看图说话50篇·好词好句·国风战卡330张）</title>
 <style>
 :root{
   --bg:#FAF6EE;
@@ -559,7 +559,7 @@ button{font-family:inherit;cursor:pointer;border:none;outline:none;background:no
         <div class="dict-word-mask" id="ds-word-mask"></div>
         <div class="ds-ctrl-bar">
           <button class="btn btn-soft" id="btn-ds-prev">⬅️ 上一词</button>
-          <button class="btn btn-blue" id="btn-ds-auto" style="min-width:168px;">▶️ 自动听写</button>
+          <button class="btn btn-blue" id="btn-ds-auto" style="min-width:168px;">▶️ 自动连播</button>
           <button class="btn btn-green" id="btn-ds-next">下一词 ➡️</button>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;">
@@ -581,12 +581,12 @@ button{font-family:inherit;cursor:pointer;border:none;outline:none;background:no
               <option value="7">7 秒</option>
             </select>
           </label>
-          <label>换词间隔
+          <label>连播换词
             <select id="ds-interval">
+              <option value="8">8 秒</option>
               <option value="10" selected>10 秒</option>
               <option value="12">12 秒</option>
               <option value="15">15 秒</option>
-              <option value="0">手动切词</option>
             </select>
           </label>
         </div>
@@ -1029,10 +1029,20 @@ if(hasTTS){
   window.speechSynthesis.onvoiceschanged = () => { cachedVoices = window.speechSynthesis.getVoices() || []; };
 }
 let sharedAudio = null;
+let sharedAudioUrl = "";
+let activeUtt = null;
 let speakSeqId = 0;
 function stopSpeak(){
   speakSeqId++;
-  if(sharedAudio){ try { sharedAudio.pause(); sharedAudio.onended = null; sharedAudio.onerror = null; } catch(e){} }
+  activeUtt = null;
+  if(sharedAudio){
+    try {
+      sharedAudio.pause();
+      sharedAudio.onplaying = null;
+      sharedAudio.onended = null;
+      sharedAudio.onerror = null;
+    } catch(e){}
+  }
   if(hasTTS){ try { window.speechSynthesis.cancel(); } catch(e){} }
 }
 function pickZhVoice(){
@@ -1077,15 +1087,27 @@ function speakZh(text, onEnd){
   const runLocal = (txt, cb) => {
     if(myId !== speakSeqId) return;
     if(!hasTTS){ if(cb) cb(); return; }
+    let finished = false;
+    const finish = () => {
+      if(finished || myId !== speakSeqId) return;
+      finished = true;
+      clearTimeout(guard);
+      activeUtt = null;
+      if(cb) cb();
+    };
+    // Watchdog in case iOS Safari drops onend
+    const guard = setTimeout(finish, Math.max(2600, txt.length * 520));
     try {
       const synth = window.speechSynthesis;
       if(synth.paused) synth.resume();
       const u = new SpeechSynthesisUtterance(txt);
+      activeUtt = u;
       u.lang = "zh-CN"; u.rate = state.settings.rate || 0.9; u.pitch = 1.02;
       const v = pickZhVoice(); if(v) u.voice = v;
-      if(cb){ u.onend = () => { if(myId === speakSeqId) cb(); }; u.onerror = () => { if(myId === speakSeqId) cb(); }; }
+      u.onend = finish;
+      u.onerror = finish;
       synth.speak(u);
-    } catch(e){ if(cb && myId === speakSeqId) cb(); }
+    } catch(e){ finish(); }
   };
   if(navigator.onLine !== false){
     const chunks = splitZhChunks(text, 26);
@@ -1098,19 +1120,32 @@ function speakZh(text, onEnd){
         if(idx >= chunks.length){ if(onEnd) onEnd(); return; }
         const seg = chunks[idx++];
         let done = false;
+        let endGuard = null;
         const nextOrLocal = (fallback) => {
           if(done || myId !== speakSeqId) return;
           done = true;
+          clearTimeout(startTimer);
+          clearTimeout(endGuard);
           if(fallback){ runLocal(chunks.slice(idx - 1).join(""), onEnd); }
           else { playNext(); }
         };
-        const timer = setTimeout(() => nextOrLocal(true), 3200);
-        sharedAudio.onplaying = () => clearTimeout(timer);
-        sharedAudio.onended = () => { clearTimeout(timer); nextOrLocal(false); };
-        sharedAudio.onerror = () => { clearTimeout(timer); nextOrLocal(true); };
-        sharedAudio.src = "https://fanyi.baidu.com/gettts?lan=zh&text=" + encodeURIComponent(seg) + "&spd=" + spd + "&source=web";
+        const startTimer = setTimeout(() => nextOrLocal(true), 2800);
+        sharedAudio.onplaying = () => {
+          clearTimeout(startTimer);
+          clearTimeout(endGuard);
+          endGuard = setTimeout(() => nextOrLocal(false), Math.max(3500, seg.length * 550));
+        };
+        sharedAudio.onended = () => nextOrLocal(false);
+        sharedAudio.onerror = () => nextOrLocal(true);
+        const url = "https://fanyi.baidu.com/gettts?lan=zh&text=" + encodeURIComponent(seg) + "&spd=" + spd + "&source=web";
+        if(sharedAudioUrl === url && sharedAudio.readyState >= 2){
+          try { sharedAudio.currentTime = 0; } catch(e){}
+        } else {
+          sharedAudioUrl = url;
+          sharedAudio.src = url;
+        }
         const p = sharedAudio.play();
-        if(p && p.catch) p.catch(() => { clearTimeout(timer); nextOrLocal(true); });
+        if(p && p.catch) p.catch(() => nextOrLocal(true));
       };
       playNext();
       return;
@@ -1976,7 +2011,7 @@ function clearDictTimers(){
 function stopDictAuto(){
   clearDictTimers();
   const btn = document.getElementById("btn-ds-auto");
-  if(btn) btn.textContent = "▶️ 自动听写";
+  if(btn) btn.textContent = "▶️ 自动连播";
 }
 function setDictBadge(text, isWait){
   const el = document.getElementById("ds-live-badge");
@@ -2949,9 +2984,27 @@ document.getElementById("home-mascot").onclick = () => {
 };
 
 // Dictation binds
-document.getElementById("btn-ds-spk").onclick = () => { if(dictSession) speakDictWord(dictSession.words[dictSession.idx][0]); };
-document.getElementById("btn-ds-prev").onclick = () => { if(!dictSession||dictSession.idx<=0) return; dictSession.autoOn=false; stopDictAuto(); dictSession.idx--; renderDictWord(true); };
-document.getElementById("btn-ds-next").onclick = () => { if(!dictSession) return; dictSession.autoOn=false; stopDictAuto(); if(dictSession.idx<dictSession.words.length-1){ dictSession.idx++; renderDictWord(true); } else openDictGradingPhase(); };
+document.getElementById("btn-ds-spk").onclick = () => {
+  if(!dictSession) return;
+  if(dictSession.autoOn) runAutoDictStep();
+  else speakDictWord(dictSession.words[dictSession.idx][0]);
+};
+document.getElementById("btn-ds-prev").onclick = () => {
+  if(!dictSession || dictSession.idx <= 0) return;
+  dictSession.idx--;
+  if(dictSession.autoOn) runAutoDictStep();
+  else renderDictWord(true);
+};
+document.getElementById("btn-ds-next").onclick = () => {
+  if(!dictSession) return;
+  if(dictSession.idx < dictSession.words.length - 1){
+    dictSession.idx++;
+    if(dictSession.autoOn) runAutoDictStep();
+    else renderDictWord(true);
+  } else {
+    openDictGradingPhase();
+  }
+};
 document.getElementById("btn-ds-peek").onclick = () => {
   if(!dictSession) return;
   const c = dictSession.words[dictSession.idx];
@@ -2962,7 +3015,7 @@ const g2Btn = document.getElementById("btn-ds-to-grade-2");
 if(g2Btn) g2Btn.onclick = openDictGradingPhase;
 const scBtn = document.getElementById("btn-grade-scope");
 if(scBtn) scBtn.onclick = () => { if(!dictSession) return; dictSession.gradeAll = !dictSession.gradeAll; renderGradeRows(); };
-document.getElementById("btn-ds-auto").onclick = () => { if(!dictSession) return; if(dictSession.autoOn){ dictSession.autoOn=false; stopDictAuto(); stopSpeak(); } else { dictSession.autoOn=true; document.getElementById("btn-ds-auto").textContent="⏸️ 暂停自动听写"; runAutoDictStep(); } };
+document.getElementById("btn-ds-auto").onclick = () => { if(!dictSession) return; if(dictSession.autoOn){ dictSession.autoOn=false; stopDictAuto(); stopSpeak(); } else { dictSession.autoOn=true; document.getElementById("btn-ds-auto").textContent="⏸️ 暂停连播"; runAutoDictStep(); } };
 document.getElementById("btn-ds-to-grade").onclick = openDictGradingPhase;
 document.getElementById("ds-photo-input").onchange = (e) => {
   const file = e.target.files?.[0]; if(!file) return;
